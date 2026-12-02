@@ -1,6 +1,7 @@
 package render
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -37,5 +38,22 @@ func TestMarkdownCodeHighlighting(t *testing.T) {
 	html := result.HTML
 	if len(html) == 0 {
 		t.Fatal("expected non-empty HTML")
+	}
+}
+
+func TestMarkdownCodeEscaping(t *testing.T) {
+	src := []byte("```go\" onmouseover=\"alert(1)\ns := \"<div>hello</div>\"\n// <b>comment</b>\n// </span>\n```")
+	result, err := Markdown(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(result.HTML, "<div>hello</div>") {
+		t.Errorf("unescaped HTML inside string literal: %s", result.HTML)
+	}
+	if strings.Contains(result.HTML, "<b>comment</b>") {
+		t.Errorf("unescaped HTML inside comment: %s", result.HTML)
+	}
+	if strings.Contains(result.HTML, `onmouseover="alert(1)"`) {
+		t.Errorf("unescaped attribute in code fence language: %s", result.HTML)
 	}
 }

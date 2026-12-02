@@ -1,11 +1,17 @@
 package content
 
 import (
+	"archive/tar"
+	"compress/gzip"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"blik/blikconfig"
+	bliktmpl "blik/template"
 )
 
 func TestIconName(t *testing.T) {
@@ -163,5 +169,93 @@ func TestSetCompressionHeader(t *testing.T) {
 		if gotCT != tt.contentType {
 			t.Errorf("setCompressionHeader(%q): Content-Type = %q, want %q", tt.name, gotCT, tt.contentType)
 		}
+	}
+}
+
+func TestHandlerSecurityAndListing(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, ".blik"), []byte("[blik]\nsymlinks=no\n[*.tar.gz]\ntype=archive\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a valid .tar.gz file.
+	tgzPath := filepath.Join(root, "release.tar.gz")
+	f, err := os.Create(tgzPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := gzip.NewWriter(f)
+	tw := tar.NewWriter(gw)
+	_ = tw.WriteHeader(&tar.Header{Name: "README", Size: 2, Mode: 0644})
+	_, _ = tw.Write([]byte("hi"))
+	tw.Close()
+	gw.Close()
+	f.Close()
+
+	// Create a symlinked directory and file inside it.
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "symdir")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create an image with XSS-like characters in its filename.
+	if err := os.WriteFile(filepath.Join(root, `x<script>.png`), []byte("not-a-png"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	bs := blikconfig.NewStore(root)
+	tmpl := bliktmpl.NewEngine("")
+	h := NewHandler(root, bs, tmpl, "")
+
+	// 1. Directory listing should include release.tar.gz.
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / status = %d, want 200", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "release.tar.gz") {
+		t.Error("directory listing should include release.tar.gz")
+	}
+
+	// 2. .BLIK (case-insensitive) should return 404.
+	req = httptest.NewRequest(http.MethodGet, "/.BLIK", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("GET /.BLIK status = %d, want 404", rec.Code)
+	}
+
+	// 3. File inside symlinked directory should return 404 when symlinks=no.
+	req = httptest.NewRequest(http.MethodGet, "/symdir/secret.txt", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("GET /symdir/secret.txt status = %d, want 404", rec.Code)
+	}
+
+	// 4. Archive ?info should NOT set Content-Encoding: gzip.
+	req = httptest.NewRequest(http.MethodGet, "/release.tar.gz?info", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Errorf("GET /release.tar.gz?info status = %d, want 200", rec.Code)
+	}
+	if enc := rec.Header().Get("Content-Encoding"); enc != "" {
+		t.Errorf("GET /release.tar.gz?info Content-Encoding = %q, want empty", enc)
+	}
+
+	// 5. Image ?info should escape filename in HTML.
+	req = httptest.NewRequest(http.MethodGet, "/x%3Cscript%3E.png?info", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Errorf("GET image ?info status = %d, want 200", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "<script>") {
+		t.Errorf("unescaped <script> in image info response: %s", rec.Body.String())
 	}
 }

@@ -2,12 +2,14 @@ package content
 
 import (
 	"fmt"
+	"html"
 	"html/template"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -59,7 +61,7 @@ func NewHandler(root string, bs *blikconfig.Store, tmpl *bliktmpl.Engine, iconDi
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	path := filepath.Clean(r.URL.Path)
 
-	if strings.HasSuffix(path, ".blik") {
+	if strings.HasSuffix(strings.ToLower(path), ".blik") {
 		http.NotFound(w, r)
 		return
 	}
@@ -77,7 +79,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cfg := h.blikStore.GetConfig(filepath.Dir(fullPath))
-	if !cfg.Symlinks && lfi.Mode()&os.ModeSymlink != 0 {
+	if !cfg.Symlinks && (lfi.Mode()&os.ModeSymlink != 0 || hasSymlinkComponent(h.root, fullPath)) {
 		http.NotFound(w, r)
 		return
 	}
@@ -107,7 +109,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !strings.HasSuffix(r.URL.Path, "/") {
-		http.Redirect(w, r, r.URL.Path+"/", http.StatusMovedPermanently)
+		target := path + "/"
+		if path == "/" {
+			target = "/"
+		}
+		http.Redirect(w, r, target, http.StatusMovedPermanently)
 		return
 	}
 
@@ -124,9 +130,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) serveFile(w http.ResponseWriter, r *http.Request, fullPath, name string, cfg *blikconfig.Config) {
-	setCompressionHeader(w, name)
-
 	if _, wantsRaw := r.URL.Query()["raw"]; wantsRaw {
+		setCompressionHeader(w, name)
 		http.ServeFile(w, r, fullPath)
 		return
 	}
@@ -138,11 +143,13 @@ func (h *Handler) serveFile(w http.ResponseWriter, r *http.Request, fullPath, na
 			h.serveMarkdown(w, r, fullPath, name, cfg)
 			return
 		case "archive":
+			setCompressionHeader(w, name)
 			w.Header().Set("Content-Type", "application/octet-stream")
 			http.ServeFile(w, r, fullPath)
 			return
 		case "json", "xml", "yaml", "toml", "ini", "csv", "tsv":
 			if prefersNativeFormat(r, handler) {
+				setCompressionHeader(w, name)
 				serveRawDataFile(w, r, fullPath, handler)
 				return
 			}
@@ -156,6 +163,7 @@ func (h *Handler) serveFile(w http.ResponseWriter, r *http.Request, fullPath, na
 		}
 	}
 
+	setCompressionHeader(w, name)
 	http.ServeFile(w, r, fullPath)
 }
 
@@ -303,7 +311,7 @@ func (h *Handler) serveData(w http.ResponseWriter, r *http.Request, fullPath, na
 }
 
 func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, fullPath, name string, cfg *blikconfig.Config) {
-	if strings.HasSuffix(name, ".zip") || strings.HasSuffix(name, ".tar.gz") || strings.HasSuffix(name, ".tgz") || strings.HasSuffix(name, ".tar") {
+	if isArchive(name) {
 		h.serveArchiveInfo(w, r, fullPath, name, cfg)
 		return
 	}
@@ -319,7 +327,8 @@ func (h *Handler) serveInfo(w http.ResponseWriter, r *http.Request, fullPath, na
 		return
 	}
 
-	fmt.Fprintf(w, "<html><body><h1>%s</h1><p>No detailed information available.</p></body></html>", name)
+	safeName := html.EscapeString(name)
+	fmt.Fprintf(w, "<html><body><h1>%s</h1><p>No detailed information available.</p></body></html>", safeName)
 }
 
 func (h *Handler) serveImageInfo(w http.ResponseWriter, r *http.Request, fullPath, name string) {
@@ -354,9 +363,10 @@ func (h *Handler) serveImageInfo(w http.ResponseWriter, r *http.Request, fullPat
 
 	imgSrc := "?"
 	if _, err := os.Stat(fullPath + ".thumb"); err == nil {
-		imgSrc = name + ".thumb"
+		imgSrc = url.PathEscape(name) + ".thumb"
 	}
 
+	safeName := html.EscapeString(name)
 	_, _ = fmt.Fprintf(w, `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -381,7 +391,7 @@ h1{border-bottom:2px solid #ddd;padding-bottom:8px}
 <tr><th>File size</th><td>%s</td></tr>
 </table>
 </body>
-</html>`, name, name, imgSrc, format, dim, formatSize(fi.Size()))
+</html>`, safeName, safeName, html.EscapeString(imgSrc), html.EscapeString(format), html.EscapeString(dim), formatSize(fi.Size()))
 }
 
 func (h *Handler) serveMediaInfo(w http.ResponseWriter, r *http.Request, fullPath, name string) {
@@ -407,6 +417,7 @@ func (h *Handler) serveMediaInfo(w http.ResponseWriter, r *http.Request, fullPat
 		mediaTag = "audio"
 	}
 
+	safeName := html.EscapeString(name)
 	_, _ = fmt.Fprintf(w, `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -430,7 +441,7 @@ h1{border-bottom:2px solid #ddd;padding-bottom:8px}
 <tr><th>File size</th><td>%s</td></tr>
 </table>
 </body>
-</html>`, name, mediaTag, name, format, formatSize(fi.Size()))
+</html>`, safeName, mediaTag, safeName, html.EscapeString(format), formatSize(fi.Size()))
 }
 
 func guessFormat(name string) string {
@@ -528,7 +539,8 @@ func (h *Handler) serveDirectory(w http.ResponseWriter, r *http.Request, fullPat
 	var entries []dirEntry
 	for _, de := range dirents {
 		name := de.Name()
-		if name == ".blik" || strings.HasSuffix(name, ".thumb") || strings.HasSuffix(name, ".br") || strings.HasSuffix(name, ".gz") {
+		lower := strings.ToLower(name)
+		if name == ".blik" || strings.HasSuffix(lower, ".thumb") || strings.HasSuffix(lower, ".br") || (strings.HasSuffix(lower, ".gz") && !strings.HasSuffix(lower, ".tar.gz")) {
 			continue
 		}
 
@@ -605,6 +617,28 @@ func setBaseContentType(w http.ResponseWriter, base string) {
 	if ext == ".wasm" {
 		w.Header().Set("Content-Type", "application/wasm")
 	}
+}
+
+func hasSymlinkComponent(root, fullPath string) bool {
+	rel, err := filepath.Rel(root, fullPath)
+	if err != nil || rel == "." {
+		return false
+	}
+	cur := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			return false
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func formatSize(n int64) string {

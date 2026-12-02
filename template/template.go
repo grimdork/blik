@@ -79,8 +79,8 @@ func (e *Engine) load(name string) (*template.Template, error) {
 	t = template.New(name)
 	if e.dir != "" {
 		p := filepath.Join(e.dir, name)
-		if _, err := os.Stat(p); err == nil {
-			t, err = t.ParseFiles(p)
+		if b, err := os.ReadFile(p); err == nil {
+			t, err = t.Parse(string(b))
 			if err == nil {
 				e.mu.Lock()
 				e.cache[name] = t

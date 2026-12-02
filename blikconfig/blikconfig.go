@@ -69,8 +69,14 @@ func (s *Store) GetConfig(dir string) *Config {
 }
 
 func (s *Store) Invalidate(dir string) {
+	clean := filepath.Clean(dir)
+	prefix := clean + string(filepath.Separator)
 	s.mu.Lock()
-	delete(s.cache, dir)
+	for k := range s.cache {
+		if k == clean || k == dir || (clean == string(filepath.Separator) || strings.HasPrefix(k, prefix)) {
+			delete(s.cache, k)
+		}
+	}
 	s.mu.Unlock()
 }
 
@@ -102,8 +108,9 @@ func (s *Store) loadConfig(dir string) *Config {
 
 	if dir != s.root {
 		parent := filepath.Dir(dir)
+		rootPrefix := filepath.Clean(s.root) + string(filepath.Separator)
 		// Stop at filesystem root (parent == dir) and above our serve root.
-		if parent != dir && strings.HasPrefix(dir, s.root) {
+		if parent != dir && (s.root == string(filepath.Separator) || strings.HasPrefix(dir, rootPrefix)) {
 			parentCfg := s.GetConfig(parent)
 			cfg = mergeConfigs(parentCfg, cfg, hasBlik)
 		}
@@ -226,6 +233,16 @@ func mergeConfigs(parent, local *Config, hasBlik bool) *Config {
 	if len(local.IndexFiles) == 0 {
 		local.IndexFiles = parent.IndexFiles
 	}
+	if len(parent.DataPatterns) > 0 {
+		if local.DataPatterns == nil {
+			local.DataPatterns = make(map[string][]string, len(parent.DataPatterns))
+		}
+		for format, patterns := range parent.DataPatterns {
+			if _, ok := local.DataPatterns[format]; !ok {
+				local.DataPatterns[format] = patterns
+			}
+		}
+	}
 	if !hasBlik {
 		local.Strict = parent.Strict
 		local.Thumbnails = parent.Thumbnails
@@ -237,15 +254,6 @@ func mergeConfigs(parent, local *Config, hasBlik bool) *Config {
 		local.MdLayout = parent.MdLayout
 		local.CSP = parent.CSP
 		local.HSTS = parent.HSTS
-		if local.DataPatterns == nil {
-			local.DataPatterns = parent.DataPatterns
-		} else {
-			for format, patterns := range parent.DataPatterns {
-				if _, ok := local.DataPatterns[format]; !ok {
-					local.DataPatterns[format] = patterns
-				}
-			}
-		}
 	}
 	return local
 }

@@ -16,8 +16,14 @@ type responseWriter struct {
 }
 
 func (rw *responseWriter) WriteHeader(code int) {
-	rw.status = code
+	if rw.status == 0 {
+		rw.status = code
+	}
 	rw.ResponseWriter.WriteHeader(code)
+}
+
+func (rw *responseWriter) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
 }
 
 func (rw *responseWriter) Write(b []byte) (int, error) {
@@ -81,7 +87,11 @@ func loggingMiddleware(next http.Handler) http.Handler {
 		start := time.Now()
 		rw := &responseWriter{ResponseWriter: w}
 		next.ServeHTTP(rw, r)
-		fx.Println("{logstamp} {} {} {} {} {}", r.Method, r.URL.Path, statusColour(rw.status), clientIP(r), time.Since(start))
+		status := rw.status
+		if status == 0 {
+			status = http.StatusOK
+		}
+		fx.Println("{logstamp} {} {} {} {} {}", r.Method, r.URL.Path, statusColour(status), clientIP(r), time.Since(start))
 	})
 }
 

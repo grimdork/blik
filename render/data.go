@@ -58,6 +58,12 @@ func nodeFromAny(key string, v any) Node {
 			n.Children = append(n.Children, nodeFromAny(k, child))
 		}
 		return n
+	case map[any]any:
+		n := Node{Key: key, Type: "object"}
+		for k, child := range val {
+			n.Children = append(n.Children, nodeFromAny(fmt.Sprintf("%v", k), child))
+		}
+		return n
 	case []any:
 		n := Node{Key: key, Type: "array"}
 		for i, child := range val {
@@ -66,6 +72,12 @@ func nodeFromAny(key string, v any) Node {
 		return n
 	case string:
 		return Node{Key: key, Value: val, Type: guessType(val)}
+	case int:
+		return Node{Key: key, Value: strconv.Itoa(val), Type: "number"}
+	case int64:
+		return Node{Key: key, Value: strconv.FormatInt(val, 10), Type: "number"}
+	case uint64:
+		return Node{Key: key, Value: strconv.FormatUint(val, 10), Type: "number"}
 	case float64:
 		return Node{Key: key, Value: strconv.FormatFloat(val, 'f', -1, 64), Type: "number"}
 	case bool:
@@ -160,7 +172,7 @@ func TreeFromXML(r io.Reader) (Node, error) {
 	decoder := xml.NewDecoder(r)
 	root := Node{Type: "object"}
 	stack := []*Node{&root}
-	var textBuf strings.Builder
+	textStack := make([]strings.Builder, 1)
 
 	for {
 		token, err := decoder.Token()
@@ -172,7 +184,6 @@ func TreeFromXML(r io.Reader) (Node, error) {
 		}
 		switch t := token.(type) {
 		case xml.StartElement:
-			textBuf.Reset()
 			child := Node{Key: t.Name.Local, Type: "object"}
 			for _, attr := range t.Attr {
 				child.Children = append(child.Children, Node{
@@ -184,13 +195,17 @@ func TreeFromXML(r io.Reader) (Node, error) {
 			parent := stack[len(stack)-1]
 			parent.Children = append(parent.Children, child)
 			stack = append(stack, &parent.Children[len(parent.Children)-1])
+			textStack = append(textStack, strings.Builder{})
 
 		case xml.CharData:
-			textBuf.Write(t)
+			textStack[len(textStack)-1].Write(t)
 
 		case xml.EndElement:
+			if len(stack) <= 1 {
+				continue
+			}
 			node := stack[len(stack)-1]
-			text := strings.TrimSpace(textBuf.String())
+			text := strings.TrimSpace(textStack[len(textStack)-1].String())
 			if text != "" {
 				node.Value = text
 				node.Type = guessType(text)
@@ -199,6 +214,7 @@ func TreeFromXML(r io.Reader) (Node, error) {
 				node.Type = "null"
 			}
 			stack = stack[:len(stack)-1]
+			textStack = textStack[:len(textStack)-1]
 		}
 	}
 	return root, nil

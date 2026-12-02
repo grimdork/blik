@@ -3,6 +3,7 @@ package render
 import (
 	"bytes"
 	"fmt"
+	stdhtml "html"
 	"regexp"
 	"strings"
 
@@ -96,7 +97,7 @@ func (r *customRenderer) renderFencedCodeBlock(w util.BufWriter, source []byte, 
 	_, _ = w.WriteString("<pre><code")
 	if lang != "text" {
 		_, _ = w.WriteString(` class="language-`)
-		_, _ = w.WriteString(lang)
+		_, _ = w.WriteString(stdhtml.EscapeString(lang))
 		_, _ = w.WriteString(`"`)
 	}
 	_, _ = w.WriteString(">")
@@ -187,20 +188,44 @@ func collectText(n ast.Node, source []byte) string {
 	return buf.String()
 }
 
+var shellCmdRe = regexp.MustCompile(`^(\s*)([a-zA-Z_][a-zA-Z0-9_]*)`)
+
 func highlightCode(code string, lang string) string {
-	s := hlRe.ReplaceAllStringFunc(code, func(match string) string {
-		subs := hlRe.FindStringSubmatch(match)
+	matches := hlRe.FindAllStringSubmatchIndex(code, -1)
+	var buf strings.Builder
+	last := 0
+	for _, loc := range matches {
+		if loc[0] > last {
+			buf.WriteString(stdhtml.EscapeString(code[last:loc[0]]))
+		}
+		match := code[loc[0]:loc[1]]
+		wrapped := false
 		for i, p := range hlPatterns {
-			if subs[i+1] != "" {
+			if loc[2*(i+1)] >= 0 {
 				if p.class == "hl-func" {
-					return `<span class="hl-func">` + match[:len(match)-1] + `</span>(`
+					buf.WriteString(`<span class="hl-func">`)
+					buf.WriteString(stdhtml.EscapeString(match[:len(match)-1]))
+					buf.WriteString(`</span>(`)
+				} else {
+					buf.WriteString(`<span class="`)
+					buf.WriteString(p.class)
+					buf.WriteString(`">`)
+					buf.WriteString(stdhtml.EscapeString(match))
+					buf.WriteString(`</span>`)
 				}
-				return `<span class="` + p.class + `">` + match + `</span>`
+				wrapped = true
+				break
 			}
 		}
-		return match
-	})
-	s = escapeOutsideSpans(s)
+		if !wrapped {
+			buf.WriteString(stdhtml.EscapeString(match))
+		}
+		last = loc[1]
+	}
+	if last < len(code) {
+		buf.WriteString(stdhtml.EscapeString(code[last:]))
+	}
+	s := buf.String()
 	if isShellLang(lang) {
 		s = highlightShellFirstWord(s)
 	}
@@ -231,8 +256,7 @@ func highlightShellFirstWord(s string) string {
 			buf.WriteString(line)
 			continue
 		}
-		re := regexp.MustCompile(`^(\s*)([a-zA-Z_][a-zA-Z0-9_]*)`)
-		m := re.FindStringSubmatch(line)
+		m := shellCmdRe.FindStringSubmatch(line)
 		if m != nil {
 			buf.WriteString(m[1])
 			buf.WriteString(`<span class="hl-command">`)
@@ -241,43 +265,6 @@ func highlightShellFirstWord(s string) string {
 			buf.WriteString(line[len(m[0]):])
 		} else {
 			buf.WriteString(line)
-		}
-	}
-	return buf.String()
-}
-
-func escapeOutsideSpans(s string) string {
-	var buf strings.Builder
-	depth := 0
-	for i := 0; i < len(s); i++ {
-		if strings.HasPrefix(s[i:], "<span ") {
-			j := strings.IndexByte(s[i:], '>')
-			if j >= 0 {
-				buf.WriteString(s[i : i+j+1])
-				i += j
-				depth++
-				continue
-			}
-		}
-		if strings.HasPrefix(s[i:], "</span>") {
-			buf.WriteString("</span>")
-			i += 6
-			depth--
-			continue
-		}
-		if depth > 0 {
-			buf.WriteByte(s[i])
-		} else {
-			switch s[i] {
-			case '&':
-				buf.WriteString("&amp;")
-			case '<':
-				buf.WriteString("&lt;")
-			case '>':
-				buf.WriteString("&gt;")
-			default:
-				buf.WriteByte(s[i])
-			}
 		}
 	}
 	return buf.String()

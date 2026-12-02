@@ -185,7 +185,7 @@ func centreCrop(img image.Image, w, h int) image.Image {
 	dst := image.NewRGBA(image.Rect(0, 0, cw, ch))
 	for y := 0; y < ch; y++ {
 		for x := 0; x < cw; x++ {
-			dst.Set(x, y, img.At(cx+x, cy+y))
+			dst.Set(x, y, img.At(b.Min.X+cx+x, b.Min.Y+cy+y))
 		}
 	}
 	return dst
@@ -205,13 +205,25 @@ func generateThumb(srcPath, dstPath string, sz thumbSize) error {
 
 	thumb := scaleAndCrop(img, sz)
 
-	dst, err := os.Create(dstPath)
+	dst, err := os.CreateTemp(filepath.Dir(dstPath), ".thumb-*")
 	if err != nil {
 		return err
 	}
-	defer dst.Close()
-
-	return jpeg.Encode(dst, thumb, &jpeg.Options{Quality: 50})
+	tmpPath := dst.Name()
+	if err := jpeg.Encode(dst, thumb, &jpeg.Options{Quality: 50}); err != nil {
+		dst.Close()
+		os.Remove(tmpPath)
+		return err
+	}
+	if err := dst.Close(); err != nil {
+		os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 func isThumbnailCandidate(name string) bool {

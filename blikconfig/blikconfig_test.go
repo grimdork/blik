@@ -379,3 +379,36 @@ func TestStoreGetConfigStrictOverride(t *testing.T) {
 		t.Error("grandchild should inherit strict=true from child")
 	}
 }
+
+func TestStoreInvalidateDescendantsAndDataPatterns(t *testing.T) {
+	root := t.TempDir()
+	rootBlik := filepath.Join(root, ".blik")
+	if err := os.WriteFile(rootBlik, []byte("[*.json]\ntype=json\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	child := filepath.Join(root, "sub")
+	if err := os.MkdirAll(child, 0755); err != nil {
+		t.Fatal(err)
+	}
+	childBlik := filepath.Join(child, ".blik")
+	if err := os.WriteFile(childBlik, []byte("[blik]\nlayout=dual\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := NewStore(root)
+	childCfg := s.GetConfig(child)
+	if childCfg.MatchHandler("data.json") != "json" {
+		t.Errorf("child with .blik should inherit DataPatterns from parent, got %q", childCfg.MatchHandler("data.json"))
+	}
+
+	// Update root .blik and invalidate root; child cache should be invalidated too.
+	if err := os.WriteFile(rootBlik, []byte("[*.yaml]\ntype=yaml\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	s.Invalidate(root)
+	childCfg2 := s.GetConfig(child)
+	if childCfg2.MatchHandler("data.yaml") != "yaml" {
+		t.Errorf("expected child to see updated parent DataPatterns after root Invalidate")
+	}
+}

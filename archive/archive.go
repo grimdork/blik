@@ -27,12 +27,13 @@ type FileInfo struct {
 }
 
 func Read(path string) (*FileInfo, error) {
+	lower := strings.ToLower(path)
 	switch {
-	case strings.HasSuffix(path, ".zip"):
+	case strings.HasSuffix(lower, ".zip"):
 		return readZip(path)
-	case strings.HasSuffix(path, ".tar.gz") || strings.HasSuffix(path, ".tgz"):
+	case strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz"):
 		return readTarGz(path)
-	case strings.HasSuffix(path, ".tar"):
+	case strings.HasSuffix(lower, ".tar"):
 		return readTar(path)
 	default:
 		return nil, fmt.Errorf("unsupported archive format: %s", path)
@@ -60,7 +61,7 @@ func readZip(path string) (*FileInfo, error) {
 			info.TotalSize += e.Size
 		}
 		info.Entries = append(info.Entries, e)
-		tree.add(e.Name, e.IsDir)
+		tree.add(e.Name, e.IsDir, e.Size)
 	}
 	sortEntries(info.Entries)
 	info.TreeHTML = tree.build()
@@ -113,7 +114,7 @@ func readTarReader(r io.Reader, format string) (*FileInfo, error) {
 			info.TotalSize += e.Size
 		}
 		info.Entries = append(info.Entries, e)
-		tree.add(e.Name, e.IsDir)
+		tree.add(e.Name, e.IsDir, e.Size)
 	}
 	sortEntries(info.Entries)
 	info.TreeHTML = tree.build()
@@ -133,6 +134,7 @@ type treeNode struct {
 	name     string
 	children map[string]*treeNode
 	isDir    bool
+	fileSize int64
 }
 
 type treeBuilder struct {
@@ -145,7 +147,7 @@ func newTreeBuilder() *treeBuilder {
 	}
 }
 
-func (tb *treeBuilder) add(path string, isDir bool) {
+func (tb *treeBuilder) add(path string, isDir bool, size int64) {
 	parts := strings.Split(path, "/")
 	node := tb.root
 	for _, part := range parts {
@@ -160,6 +162,9 @@ func (tb *treeBuilder) add(path string, isDir bool) {
 		node = child
 	}
 	node.isDir = isDir
+	if !isDir {
+		node.fileSize = size
+	}
 }
 
 func (tb *treeBuilder) build() string {
@@ -198,6 +203,9 @@ func openAttr(depth int) string {
 }
 
 func (n *treeNode) size() int64 {
+	if !n.isDir && len(n.children) == 0 {
+		return n.fileSize
+	}
 	var total int64
 	for _, child := range n.children {
 		total += child.size()

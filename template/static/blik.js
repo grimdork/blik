@@ -109,10 +109,9 @@
 		rows.sort(function (a, b) {
 			var av = a.children[col].textContent.trim(),
 				bv = b.children[col].textContent.trim(),
-				an = parseFloat(av),
-				bn = parseFloat(bv);
-			if (!isNaN(an) && !isNaN(bn)) {
-				return asc ? an - bn : bn - an;
+				numRe = /^-?\d+(?:\.\d+)?$/;
+			if (numRe.test(av) && numRe.test(bv)) {
+				return asc ? Number(av) - Number(bv) : Number(bv) - Number(av);
 			}
 			return asc ? av.localeCompare(bv) : bv.localeCompare(av);
 		});
